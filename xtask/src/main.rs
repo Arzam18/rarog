@@ -2269,6 +2269,8 @@ fn package_version() -> Result<String> {
 fn os_name(target: &str) -> &'static str {
     if target.contains("windows") {
         "windows"
+    } else if target.contains("android") {
+        "android"
     } else if target.contains("apple-darwin") {
         "macos"
     } else {
@@ -2653,6 +2655,14 @@ Instrumentation level: IR
                 "2.7.0"
             ),
             "rarog-2.7.0-macos-arm64"
+        );
+        assert_eq!(
+            name(
+                &config(Arch::Arm64, "aarch64-linux-android", false, false, &[]),
+                false,
+                "2.7.0"
+            ),
+            "rarog-2.7.0-android-arm64-nopgo"
         );
         assert_eq!(
             name(
