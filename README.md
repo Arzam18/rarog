@@ -26,7 +26,8 @@ a chess GUI or an engine-testing tool.
 - **Pondering** — thinks on the opponent's clock when the GUI enables it.
 - **Optimized binaries** — published for Windows, Linux and macOS, on both
   x86-64 and ARM64, every one of them profile-guided-optimized; one x64
-  download runs the fastest build for any Intel or AMD processor.
+  download runs the fastest build for any Intel or AMD processor. An Android
+  ARM64 Bionic build is also available from the Android workflow.
 - **Large pages on Windows and Linux** — fewer memory lookups for the big
   tables; see [Large pages](#large-pages).
 - **Built-in benchmark** — a `bench` command for reproducible speed and
@@ -49,6 +50,7 @@ installation needed. Pick the one for your computer and extract it:
 | Windows on ARM | `rarog-{version}-windows-arm64.zip` |
 | Linux on ARM | `rarog-{version}-linux-arm64.tar.gz` |
 | Mac with Apple silicon | `rarog-{version}-macos-arm64.tar.gz` |
+| Android, 64-bit ARM | `rarog-android-arm64` (GitHub Actions artifact) |
 
 Each archive holds one folder with the engine, its licence (`LICENSE`),
 Fathom's licence (`LICENSE-Fathom`), this README and the changelog.
@@ -65,8 +67,12 @@ separate `x86-64`, `avx2` and `pext` downloads; the single `x64` download
 replaces all three.
 
 The Windows and Linux files carry everything they need, so they run on any
-64-bit Windows or Linux system; the Mac file needs macOS 11 or newer. Rarog
-is 64-bit only — there is no 32-bit build.
+64-bit Windows or Linux system; the Mac file needs macOS 11 or newer. The
+Android executable targets Bionic API 24 or newer and uses the system linker
+and C library. It is built with the portable AArch64 baseline (which includes
+mandatory NEON); there is no separate DotProd build because Rarog has no
+SDOT/UDOT-specific evaluation kernel. Rarog is 64-bit only — there is no
+32-bit build.
 
 ---
 
