@@ -1,0 +1,157 @@
+name: Build Rarog Android ARM64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  android-arm64:
+    name: Android Bionic ARM64 (NEON baseline)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Show pinned Rust toolchain
+        run: |
+          rustup show active-toolchain
+          rustc -vV
+
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      - name: Install Android NDK r27c
+        shell: bash
+        run: sdkmanager --install "ndk;27.2.12479018"
+
+      - name: Configure Android cross tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [[ -z "${sdk_root}" ]]; then
+            echo "::error::Android SDK root was not exported by setup-android"
+            exit 1
+          fi
+          ndk="${sdk_root}/ndk/27.2.12479018"
+          toolchain="${ndk}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "${toolchain}/aarch64-linux-android24-clang"
+          test -x "${toolchain}/llvm-ar"
+          chmod +x scripts/android-aarch64-linker.sh
+          {
+            echo "ANDROID_NDK_HOME=${ndk}"
+            echo "CC_aarch64_linux_android=${toolchain}/aarch64-linux-android24-clang"
+            echo "AR_aarch64_linux_android=${toolchain}/llvm-ar"
+            echo "CFLAGS_aarch64_linux_android=-march=armv8-a"
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=${GITHUB_WORKSPACE}/scripts/android-aarch64-linker.sh"
+          } >> "${GITHUB_ENV}"
+
+      - name: Install Rust Android target and LLVM tools
+        shell: bash
+        run: |
+          rustup target add aarch64-linux-android
+          rustup component add llvm-tools
+          rustc --print cfg --target aarch64-linux-android -C target-cpu=generic \
+            | grep -Fx 'target_feature="neon"'
+
+      # Cross builds cannot execute the PGO training binary on this x86 runner.
+      # xtask supplies -C target-cpu=generic, the same portable ARM64 baseline
+      # used by Rarog's existing Linux ARM64 release, and checks the artifact.
+      - name: Build Android ARM64 executable
+        run: cargo xtask build --target aarch64-linux-android --nopgo
+
+      - name: Verify the ARM64 ISA contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t built < <(find target/dist -maxdepth 1 -type f -name 'rarog-*-android-arm64-nopgo' -print)
+          if [[ "${#built[@]}" -ne 1 ]]; then
+            echo "::error::expected one Rarog non-PGO Android ARM64 cross-build; found ${#built[@]}"
+            find target/dist -maxdepth 1 -type f -print || true
+            exit 1
+          fi
+          cargo xtask verify-isa --target aarch64-linux-android --exe "${built[0]}"
+          echo "RAROG_ANDROID_BINARY=${built[0]}" >> "${GITHUB_ENV}"
+
+      - name: Verify Android ELF and package binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="${RAROG_ANDROID_BINARY}"
+          readelf -h "${binary}" | grep -q 'Class:.*ELF64'
+          readelf -h "${binary}" | grep -q 'Machine:.*AArch64'
+          readelf -h "${binary}" | grep -q 'Type:.*DYN'
+          readelf -lW "${binary}" | grep -Fq '/system/bin/linker64'
+
+          python3 - "${binary}" <<'PY'
+          import subprocess
+          import sys
+
+          binary = sys.argv[1]
+          headers = subprocess.check_output(
+              ["readelf", "-lW", binary], text=True, encoding="utf-8"
+          )
+          loads = [line.split() for line in headers.splitlines() if line.strip().startswith("LOAD ")]
+          if not loads:
+              raise SystemExit("no PT_LOAD segments found")
+          alignments = [int(fields[-1], 16) for fields in loads]
+          if any(alignment < 0x4000 for alignment in alignments):
+              raise SystemExit(f"PT_LOAD alignment below 16 KiB: {alignments!r}")
+
+          relro = [
+              line.split()
+              for line in headers.splitlines()
+              if line.strip().startswith("GNU_RELRO ")
+          ]
+          if len(relro) > 1:
+              raise SystemExit(f"expected at most one GNU_RELRO segment, found {len(relro)}")
+          if relro:
+              relro_start = int(relro[0][2], 16)
+              relro_end = relro_start + int(relro[0][5], 16)
+              # Android's 16 KiB guidance accepts an aligned RELRO end, or
+              # RELRO ending exactly at the end of its containing writable LOAD.
+              relro_aligned = relro_end % 0x4000 == 0
+              relro_at_load_end = any(
+                  "W" in "".join(fields[6:-1])
+                  and int(fields[2], 16) <= relro_start
+                  and relro_end <= int(fields[2], 16) + int(fields[5], 16)
+                  and relro_end == int(fields[2], 16) + int(fields[5], 16)
+                  for fields in loads
+              )
+              if not (relro_aligned or relro_at_load_end):
+                  raise SystemExit(
+                      f"GNU_RELRO end is neither 16 KiB aligned nor at its writable LOAD end: {hex(relro_end)}"
+                  )
+              print("GNU_RELRO end:", hex(relro_end))
+          else:
+              print("No GNU_RELRO segment; accepted by Android 16 KiB guidance")
+
+          print("PT_LOAD alignment:", ", ".join(hex(value) for value in alignments))
+          PY
+
+          dynamic="$(readelf -d "${binary}" || true)"
+          if grep -Eqi 'libpthread|libc\+\+_shared' <<<"${dynamic}"; then
+            echo "::error::unexpected separate pthread or shared C++ runtime dependency"
+            grep -Ei 'libpthread|libc\+\+_shared' <<<"${dynamic}"
+            exit 1
+          fi
+
+          mkdir -p dist
+          install -m 0755 "${binary}" dist/rarog-android-arm64
+          sha256sum dist/rarog-android-arm64 > dist/SHA256SUMS
+          file dist/rarog-android-arm64
+          cat dist/SHA256SUMS
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rarog-android-arm64
+          path: dist/*
+          if-no-files-found: error
