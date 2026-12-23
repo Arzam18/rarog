@@ -11,6 +11,7 @@ fn main() {
     write_kpk_bitbase();
 
     let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
 
     // Fathom's C is compiled without PGO on every platform. `cc` inherits
     // rustc's codegen flags and, for clang, turns `-C profile-generate` and
@@ -74,7 +75,10 @@ fn main() {
 
     build.compile("fathom");
 
-    if std::env::var("CARGO_CFG_UNIX").is_ok() {
+    // Android's Bionic libc provides pthread; the NDK has no separate
+    // libpthread to link. Other Unix targets keep the explicit link required
+    // by their C toolchains.
+    if std::env::var("CARGO_CFG_UNIX").is_ok() && target_os != "android" {
         println!("cargo:rustc-link-lib=pthread");
     }
 }
